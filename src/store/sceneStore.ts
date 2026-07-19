@@ -1,10 +1,9 @@
 import { create } from 'zustand'
 import type { PlayerId } from '../data/rotations'
+import type { DefensePatternKey, ChancePatternKey, AttackPatternKey } from '../data/patterns'
 
-export type Phase = 'reception' | 'serve' | 'defense' | 'attack'
+export type Phase = 'reception' | 'serve' | 'defense' | 'chance' | 'attack'
 export type Rotation = 'S1' | 'S2' | 'S3' | 'S4' | 'S5' | 'S6'
-export type AttackSide = 'left' | 'center' | 'right'
-export type AttackTempo = '1st' | '2nd' | '3rd'
 
 export interface Vec3 {
   x: number
@@ -15,8 +14,10 @@ export interface Vec3 {
 interface SceneState {
   phase: Phase
   rotation: Rotation
-  attackSide: AttackSide
-  attackTempo: AttackTempo
+  /** ラリー局面のパターン選択（局面ごとに独立して保持） */
+  defensePattern: DefensePatternKey
+  chancePattern: ChancePatternKey
+  attackPattern: AttackPatternKey
   time: number
   duration: number
   playing: boolean
@@ -29,14 +30,15 @@ interface SceneState {
   /**
    * DEV: ドロップ後に保持する位置オーバーライド
    * SequenceAnimator のアニメーション後に上書き適用される
-   * フェーズ/ローテーション変更時にクリアされる
+   * フェーズ/ローテーション/パターン変更時にクリアされる
    */
   positionOverrides: Partial<Record<PlayerId | 'ball', Vec3>>
 
   setPhase: (phase: Phase) => void
   setRotation: (rot: Rotation) => void
-  setAttackSide: (side: AttackSide) => void
-  setAttackTempo: (tempo: AttackTempo) => void
+  setDefensePattern: (p: DefensePatternKey) => void
+  setChancePattern: (p: ChancePatternKey) => void
+  setAttackPattern: (p: AttackPatternKey) => void
   setTime: (t: number) => void
   setDuration: (d: number) => void
   setPlaying: (p: boolean) => void
@@ -63,8 +65,9 @@ for (const id of ids) {
 export const useSceneStore = create<SceneState>((set) => ({
   phase: 'reception',
   rotation: 'S1',
-  attackSide: 'left',
-  attackTempo: '2nd',
+  defensePattern: 'right-hard',
+  chancePattern: 'p6',
+  attackPattern: 'open-left',
   time: 0,
   duration: 6,
   playing: true,
@@ -75,11 +78,12 @@ export const useSceneStore = create<SceneState>((set) => ({
   draggedId: null,
   positionOverrides: {},
 
-  // フェーズ/ローテーション変更時にオーバーライドをクリア
+  // フェーズ/ローテーション/パターン変更時にオーバーライドをクリア
   setPhase: (phase) => set({ phase, time: 0, selectedPlayer: null, positionOverrides: {} }),
   setRotation: (rotation) => set({ rotation, time: 0, selectedPlayer: null, positionOverrides: {} }),
-  setAttackSide: (attackSide) => set({ attackSide }),
-  setAttackTempo: (attackTempo) => set({ attackTempo }),
+  setDefensePattern: (defensePattern) => set({ defensePattern, time: 0, positionOverrides: {} }),
+  setChancePattern: (chancePattern) => set({ chancePattern, time: 0, positionOverrides: {} }),
+  setAttackPattern: (attackPattern) => set({ attackPattern, time: 0, positionOverrides: {} }),
   setTime: (time) => set({ time }),
   setDuration: (duration) => set({ duration }),
   setPlaying: (playing) => set({ playing }),

@@ -2,6 +2,7 @@ import { ROTATIONS, type PlayerId } from './rotations'
 import type { Phase } from '../store/sceneStore'
 import { C as DEFAULT_C } from './sequenceConstants'
 import type { SequenceConstants } from './sequenceConstants'
+import type { PatternSelection, ChancePatternKey } from './patterns'
 
 export interface BallKeyframe {
   t: number
@@ -55,6 +56,7 @@ export function phaseToIndex(phase: Phase): number {
     serve: 1,
     defense: 2,
     attack: 3,
+    chance: 4,
   }
   return map[phase]
 }
@@ -125,7 +127,12 @@ export function sampleSequence(seq: Sequence, t: number, loop = true): SampledSt
   return { ball: ballPos, players: playerStates }
 }
 
-export function buildSequence(rotKey: RotKey, phase: number, C: SequenceConstants = DEFAULT_C): Sequence {
+export function buildSequence(
+  rotKey: RotKey,
+  phase: number,
+  C: SequenceConstants = DEFAULT_C,
+  patterns: PatternSelection = {},
+): Sequence {
   const assignment = ROTATIONS[rotKey]
   const posOf = (id: PlayerId) => assignment[id]
   const isFront = (id: PlayerId) => C.frontRowPositions.includes(posOf(id))
@@ -323,8 +330,14 @@ export function buildSequence(rotKey: RotKey, phase: number, C: SequenceConstant
     const T = D.timing
     const B = D.ball
     const P = D.players
-    const setOrigin = B.setOrigin as { x: number; y: number; z: number }
-    const spikeApproach = B.spikeApproach as { x: number; y: number; z: number }
+    const patKey = patterns.defense ?? 'right-hard'
+    const pat = D.patterns[patKey]
+    // コース＝相手アタッカーの位置（自陣から見て左/中央/右）、球質＝強打/フェイント
+    const course: 'left' | 'center' | 'right' = patKey.startsWith('left')
+      ? 'left'
+      : patKey.startsWith('center')
+        ? 'center'
+        : 'right'
 
     // 被スパイク時はローテ番号ではなく「役割」で位置取りする。
     // すでにボールは相手に渡っており、各選手は守備の定位置にスイッチ済みのため。
@@ -346,89 +359,122 @@ export function buildSequence(rotKey: RotKey, phase: number, C: SequenceConstant
       [backRightId]: db.backRight,
     } as Record<PlayerId, { x: number; z: number }>
 
-    const ballDigPoint = D.ballDigPoint
-    const digReceiverId = backOHId // クロスの打球は左後ろの OH が処理
+    // ブロック担当（コース別）: ライト=前衛右+MB / レフト=前衛左+MB / センター=MB単独
+    const outerBlockerId: PlayerId | null =
+      course === 'right' ? frontRightId : course === 'left' ? frontOHId : null
+    const middleBlockerId = frontMBId
+
+    const digPoint = pat.digPoint
+    // ディグ担当: 強打=クロス側の後衛（コース別に固定）。
+    // フェイント=ブロックに入らない前衛のうち、カバー位置が落下地点（digPoint）に
+    // 最も近い選手が前へ走り込んで処理する。
+    const isFeint = patKey.endsWith('feint')
+    const coverPosOf = (id: PlayerId) => (id === frontOHId ? pat.coverLeft : pat.coverRight)
+    const coverIds = [frontOHId, frontRightId].filter((id) => id !== outerBlockerId)
+    const coverDistSq = (id: PlayerId) => {
+      const c = coverPosOf(id)
+      return (c.x - digPoint.x) ** 2 + (c.z - digPoint.z) ** 2
+    }
+    const digReceiverId: PlayerId = isFeint
+      ? coverIds.reduce((best, id) => (coverDistSq(id) < coverDistSq(best) ? id : best))
+      : course === 'right'
+        ? backOHId
+        : course === 'left'
+          ? backRightId
+          : backMBId
+    // Sがディグする場合はディグに専念し、2本目（トス）はOPが代行する
+    const setterDigs = digReceiverId === 'S'
+
     const { end: endTime } = T
 
     // ボールは止めず連続的に動かす（保持＝反則のため）。
-    // 余分な折れを排し、各区間を単純なサインカーブ（1区間＝1つの弧）にする:
-    //  相手セット↑(1本) → スパイク↓(ブロックが当たる単純なサイン弧) → ディグ↑ → セッター
+    // 各区間は単純なサインカーブ:
+    //  相手セット↑ → スパイク（強打=低く速い / フェイント=山なりで手前に落ちる） → ディグ↑ → セッター
     const ballSeq: BallKeyframe[] = [
-      { t: 0.0, ...setOrigin, arc: 0 },
-      { t: T.spikeHit, ...spikeApproach, arc: B.setArc as number },
-      { t: T.ballDig, x: ballDigPoint.x, y: B.digY as number, z: ballDigPoint.z, arc: B.digArc as number },
-      { t: T.ballToSetter, x: SETTER_POS.x, y: B.setterY as number, z: SETTER_POS.z, arc: B.setterArc as number },
-      { t: endTime, x: SETTER_POS.x, y: B.setterY as number, z: SETTER_POS.z, arc: 0 },
+      { t: 0.0, ...pat.setOrigin, arc: 0 },
+      { t: T.spikeHit, ...pat.spikeApproach, arc: B.setArc },
+      { t: T.ballDig, x: digPoint.x, y: pat.digY, z: digPoint.z, arc: pat.digArc },
+      { t: T.ballToSetter, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: B.setterArc },
+      { t: endTime, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: 0 },
     ]
+
+    // 前衛のトランジション先: S（Sがディグする場合は2本目を上げるOP）はセッター定位置、
+    // それ以外はアタックライン際の攻撃準備位置
+    const prepOf = (id: PlayerId): { x: number; z: number } => {
+      if (id === 'S' || (setterDigs && id === 'OP')) return SETTER_POS
+      if (id === frontOHId) return D.attackPrep.frontOH
+      if (id === frontMBId) return D.attackPrep.frontMB
+      return D.attackPrep.frontRight
+    }
 
     const playerSeqs = {} as Record<PlayerId, PlayerKeyframe[]>
     for (const id of Object.keys(assignment) as PlayerId[]) {
       const rb = roleBase[id]
-      if (id === frontRightId) {
-        // 右ブロッカー（相手アウトサイドをブロック）。
-        // 前衛セッターならブロック後にトスへ、アタッカー(OP)なら着地後アタックライン際へ下がって攻撃準備
-        // ブロック→着地→(ディグまで保持)→ digHold で一斉にトランジション開始 → attackReady で同時到達
-        if (id === 'S') {
-          playerSeqs[id] = pkf([
-            { t: 0.0, x: rb.x, z: rb.z },
-            { t: P.blocker1Move, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: P.blockTakeoff, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: P.blockJumpLand, x: D.blockPos1.x, z: D.blockPos1.z, jump: P.blockJump },
-            { t: T.digHold, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: T.attackReady, x: SETTER_POS.x, z: SETTER_POS.z },
-            { t: endTime, x: SETTER_POS.x, z: SETTER_POS.z },
-          ])
-        } else {
-          const ap = D.attackPrep.frontRight
-          playerSeqs[id] = pkf([
-            { t: 0.0, x: rb.x, z: rb.z },
-            { t: P.blocker1Move, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: P.blockTakeoff, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: P.blockJumpLand, x: D.blockPos1.x, z: D.blockPos1.z, jump: P.blockJump },
-            { t: T.digHold, x: D.blockPos1.x, z: D.blockPos1.z },
-            { t: T.attackReady, x: ap.x, z: ap.z },
-            { t: endTime, x: ap.x, z: ap.z },
-          ])
-        }
-      } else if (id === frontMBId) {
-        // ミドルブロッカー（中央→右へ寄せて2枚で締める）。digHold で一斉スタート → attackReady でアタックライン際へ
-        const ap = D.attackPrep.frontMB
+      if (id === outerBlockerId || id === middleBlockerId) {
+        // ブロッカー: 定位置→ブロック位置→ジャンプ→着地と同時にアタックライン際へ後退
+        // （Sがブロックした場合の後退先はセッター定位置 = prepOf が解決）
+        const bp = id === middleBlockerId ? pat.blockMiddle : pat.blockOuter
+        const moveT = id === middleBlockerId ? P.blocker2Move : P.blocker1Move
+        const prep = prepOf(id)
         playerSeqs[id] = pkf([
           { t: 0.0, x: rb.x, z: rb.z },
-          { t: P.blocker2Move, x: D.blockPos2.x, z: D.blockPos2.z },
-          { t: P.blockTakeoff, x: D.blockPos2.x, z: D.blockPos2.z },
-          { t: P.blockJumpLand, x: D.blockPos2.x, z: D.blockPos2.z, jump: P.blockJump },
-          { t: T.digHold, x: D.blockPos2.x, z: D.blockPos2.z },
-          { t: T.attackReady, x: ap.x, z: ap.z },
-          { t: endTime, x: ap.x, z: ap.z },
+          { t: moveT, x: bp.x, z: bp.z },
+          { t: P.blockTakeoff, x: bp.x, z: bp.z },
+          { t: P.blockJumpLand, x: bp.x, z: bp.z, jump: P.blockJump },
+          { t: T.digHold, x: prep.x, z: prep.z },
+          { t: endTime, x: prep.x, z: prep.z },
         ])
-      } else if (id === frontOHId) {
-        // オフブロッカー（左前→ネットから離れてコート内をカバー）
+      } else if (id === digReceiverId && isFeint) {
+        // フェイント処理: カバー位置へ出た前衛が落下点へ走り込んでディグ。
+        // Sの場合はディグに専念してその場に残る（2本目はOPが代行）。他は攻撃準備へ
+        const cover = coverPosOf(id)
+        const after = id === 'S' ? digPoint : prepOf(id)
         playerSeqs[id] = pkf([
           { t: 0.0, x: rb.x, z: rb.z },
-          { t: P.offBlockMove, x: D.offBlockPos.x, z: D.offBlockPos.z },
-          { t: endTime, x: D.offBlockPos.x, z: D.offBlockPos.z },
+          { t: P.offBlockMove, x: cover.x, z: cover.z },
+          { t: P.digMove, x: cover.x, z: cover.z },
+          { t: P.digContact, x: digPoint.x, z: digPoint.z },
+          { t: T.digHold, x: digPoint.x, z: digPoint.z, jump: P.digJump },
+          { t: T.attackReady, x: after.x, z: after.z },
+          { t: endTime, x: after.x, z: after.z },
+        ])
+      } else if (id === frontOHId || id === frontRightId) {
+        // 非ブロックの前衛: ネットから離れてコート内をカバー → digHold 後に攻撃準備へ。
+        // Sは自分がレシーブしないと分かった時点（相手スパイクヒット直後）で
+        // レシーブより前にセッター定位置へ向かい、トスに備える
+        const cover = id === frontOHId ? pat.coverLeft : pat.coverRight
+        const prep = prepOf(id)
+        const leaveT = id === 'S' ? T.spikeHit : T.digHold
+        playerSeqs[id] = pkf([
+          { t: 0.0, x: rb.x, z: rb.z },
+          { t: P.offBlockMove, x: cover.x, z: cover.z },
+          { t: leaveT, x: cover.x, z: cover.z },
+          { t: T.attackReady, x: prep.x, z: prep.z },
+          { t: endTime, x: prep.x, z: prep.z },
         ])
       } else if (id === digReceiverId) {
-        // 左後ろ＝クロスに飛んだ打球をディグ
+        // 強打のディグ担当: 後衛が待機位置から深いディグポイントへ
         playerSeqs[id] = pkf([
           { t: 0.0, x: rb.x, z: rb.z },
           { t: P.digMove, x: rb.x, z: rb.z },
-          { t: P.digContact, x: ballDigPoint.x, z: ballDigPoint.z },
-          { t: T.digHold, x: ballDigPoint.x, z: ballDigPoint.z, jump: P.digJump },
-          { t: endTime, x: ballDigPoint.x, z: ballDigPoint.z },
+          { t: P.digContact, x: digPoint.x, z: digPoint.z },
+          { t: T.digHold, x: digPoint.x, z: digPoint.z, jump: P.digJump },
+          { t: endTime, x: digPoint.x, z: digPoint.z },
         ])
-      } else if (id === backRightId && id === 'S') {
-        // 後衛セッターは右後ろで守り、ディグ後にネットへ入って速攻に備える
-        // （ブロッカー2枚のアタックライン後退と同じ digHold→attackReady で同時に動く）
+      } else if (id === backRightId && (id === 'S' || (setterDigs && id === 'OP'))) {
+        // 後衛のS（またはSがディグする場合に2本目を上げる後衛OP）は右後ろで守り、
+        // ネットへ走り込んで速攻に備える。Sは自分がレシーブしないと分かった時点
+        // （相手スパイクヒット直後）でレシーブより前に走り出す。
+        // OP代行はレシーブ（Sのディグ）と同時に動き出す
+        const goT = id === 'S' ? T.spikeHit : T.ballDig
         playerSeqs[id] = pkf([
           { t: 0.0, x: rb.x, z: rb.z },
-          { t: T.digHold, x: rb.x, z: rb.z },
+          { t: goT, x: rb.x, z: rb.z },
           { t: T.attackReady, x: SETTER_POS.x, z: SETTER_POS.z },
           { t: endTime, x: SETTER_POS.x, z: SETTER_POS.z },
         ])
       } else {
-        // 中後ろ／右後ろ等は役割ベースの定位置で待機
+        // 残りの後衛は役割ベースの定位置で待機
         playerSeqs[id] = pkf([
           { t: 0.0, x: rb.x, z: rb.z },
           { t: endTime, x: rb.x, z: rb.z },
@@ -439,24 +485,170 @@ export function buildSequence(rotKey: RotKey, phase: number, C: SequenceConstant
     return { duration: endTime, ball: ballSeq, players: playerSeqs }
   }
 
-  // phase === 3: 攻撃
+  if (phase === 4) {
+    // チャンスボール: 相手からの緩い返球を拾い、そのまま攻撃へ連結する
+    const CH = C.chance
+    const T = CH.timing
+    const B = CH.ball
+    const P = CH.players
+    const patKey: ChancePatternKey = patterns.chance ?? 'p6'
+    const pat = CH.patterns[patKey]
+
+    // チャンスボール時も「役割」で位置取り（ラリー中の定位置）
+    const frontOHId: PlayerId = isFront('OH1') ? 'OH1' : 'OH2'
+    const backOHId: PlayerId = frontOHId === 'OH1' ? 'OH2' : 'OH1'
+    const frontMBId: PlayerId = isFront('MB1') ? 'MB1' : 'MB2'
+    const backMBId: PlayerId = frontMBId === 'MB1' ? 'MB2' : 'MB1'
+    const frontRightId: PlayerId = isFront('S') ? 'S' : 'OP'
+    const backRightId: PlayerId = frontRightId === 'S' ? 'OP' : 'S'
+
+    const cb = CH.base
+    const roleBase: Record<PlayerId, { x: number; z: number }> = {
+      [frontOHId]: cb.frontOH,
+      [frontMBId]: cb.frontMB,
+      [frontRightId]: cb.frontRight,
+      [backOHId]: cb.backOH,
+      [backMBId]: cb.backMB,
+      [backRightId]: cb.backRight,
+    } as Record<PlayerId, { x: number; z: number }>
+
+    // 返球先ゾーンを守る役割の選手がレシーブ（P1=右後 ... P6=中後）。
+    // ゾーン担当がセッターの場合は隣の選手が代行（Sは2本目=トスに専念するため）。
+    const zoneReceiver: Record<ChancePatternKey, PlayerId> = {
+      p1: backRightId,
+      p2: frontRightId,
+      p3: frontMBId,
+      p4: frontOHId,
+      p5: backOHId,
+      p6: backMBId,
+    }
+    let receiverId = zoneReceiver[patKey]
+    if (receiverId === 'S') receiverId = patKey === 'p1' ? backMBId : frontMBId
+
+    // 受球後は攻撃へ連結: 基本はレフトオープン（前衛OH）。
+    // 前衛OH自身がレシーブするパターン(P4)は前衛MBのセミへ切り替える。
+    let spikerId: PlayerId = frontOHId
+    let tossTarget = CH.tossTarget
+    if (receiverId === frontOHId) {
+      spikerId = frontMBId
+      tossTarget = CH.tossTargetAlt
+    }
+
+    const receivePoint = pat.receivePoint
+    const { incoming, ballToSetter, setterHold, ballToToss, spikeHit, ballLands, endTime } = T
+
+    // 相手からの緩い返球（山なり）→ レシーブ → セッター → トス → スパイク → 相手コートへ
+    const ballSeq: BallKeyframe[] = [
+      { t: 0.0, ...pat.origin, arc: 0 },
+      { t: incoming, x: receivePoint.x, y: B.receiveY, z: receivePoint.z, arc: B.incomingArc },
+      { t: ballToSetter, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: B.setterArc },
+      { t: setterHold, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: 0 },
+      { t: ballToToss, x: tossTarget.x, y: B.tossY, z: tossTarget.z, arc: B.tossArc },
+      { t: spikeHit, x: tossTarget.x, y: B.tossY, z: tossTarget.z, arc: 0 },
+      { t: ballLands, x: tossTarget.x * B.landXFactor, y: B.landY, z: B.landZ, arc: B.landArc },
+      { t: endTime, x: tossTarget.x * B.landXFactor, y: B.landY, z: B.landZ, arc: 0 },
+    ]
+
+    const playerSeqs = {} as Record<PlayerId, PlayerKeyframe[]>
+    for (const id of Object.keys(assignment) as PlayerId[]) {
+      const rb = roleBase[id]
+      if (id === 'S') {
+        // セッターは返球と同時に動き出し、パスが届く前にネット際の定位置へ入る → トス
+        playerSeqs[id] = pkf([
+          { t: 0.0, x: rb.x, z: rb.z },
+          { t: P.setterMove, x: rb.x, z: rb.z },
+          { t: Math.max(P.setterMove + 0.2, ballToSetter - P.setterArriveLead), x: SETTER_POS.x, z: SETTER_POS.z },
+          { t: ballToToss - P.setterTossWindup, x: SETTER_POS.x, z: SETTER_POS.z },
+          { t: ballToToss, x: SETTER_POS.x, z: SETTER_POS.z, jump: P.setterJump },
+          { t: endTime, x: SETTER_POS.x, z: SETTER_POS.z },
+        ])
+      } else if (id === receiverId) {
+        // レシーバー: 自ゾーンへ落ちる返球の下に入り、オーバーハンドでセッターへ繋ぐ
+        playerSeqs[id] = pkf([
+          { t: 0.0, x: rb.x, z: rb.z },
+          { t: P.receiverMoveStart, x: rb.x, z: rb.z },
+          { t: incoming, x: receivePoint.x, z: receivePoint.z },
+          { t: incoming + 0.25, x: receivePoint.x, z: receivePoint.z, jump: P.receiverJump },
+          { t: ballToToss, x: receivePoint.x, z: receivePoint.z },
+          { t: endTime, x: rb.x, z: rb.z },
+        ])
+      } else if (id === spikerId) {
+        // スパイカー: 返球と同時にアタックラインまで下がって助走スペースを確保 →
+        // 繋ぎの間に助走 → 打点（手）とボールを同期
+        const HAND_OFFSET = 2.4 // 手を伸ばした打点のローカル高さ（足元から／頭より上）
+        const prep = id === frontMBId ? CH.attackPrep.frontMB : CH.attackPrep.frontOH
+        const approachDone = Math.max(setterHold, spikeHit - P.approachLead)
+        const ready = Math.max(incoming + 0.05, approachDone - P.readyLead)
+        const jumpLand = 2 * spikeHit - approachDone // 頂点が spikeHit に来る着地時刻
+        const handAlignedJump = B.tossY - HAND_OFFSET // 頂点で手がボールに一致
+        playerSeqs[id] = pkf([
+          { t: 0.0, x: rb.x, z: rb.z },
+          { t: P.receiverMoveStart, x: rb.x, z: rb.z },
+          { t: incoming, x: prep.x, z: prep.z },
+          { t: ready, x: prep.x, z: prep.z },
+          { t: approachDone, x: tossTarget.x, z: tossTarget.z + P.spikerApproachZOffset },
+          { t: jumpLand, x: tossTarget.x, z: tossTarget.z - P.spikerApproachZOffset, jump: handAlignedJump },
+          { t: Math.max(ballLands, jumpLand + 0.05), x: tossTarget.x, z: tossTarget.z },
+          { t: endTime, x: rb.x, z: rb.z },
+        ])
+      } else if (id === frontOHId || id === frontMBId || id === frontRightId) {
+        // 残りの前衛も返球と同時にアタックラインまで下がり、助走スペースを確保する
+        const prep =
+          id === frontOHId
+            ? CH.attackPrep.frontOH
+            : id === frontMBId
+              ? CH.attackPrep.frontMB
+              : CH.attackPrep.frontRight
+        playerSeqs[id] = pkf([
+          { t: 0.0, x: rb.x, z: rb.z },
+          { t: P.receiverMoveStart, x: rb.x, z: rb.z },
+          { t: incoming, x: prep.x, z: prep.z },
+          { t: ballLands, x: prep.x, z: prep.z },
+          { t: endTime, x: rb.x, z: rb.z },
+        ])
+      } else {
+        // 後衛は役割ベースの定位置でカバー。
+        // Sが後衛のローテ(S1/S6/S5)では、Sがネットへ入って空いた右後ろのゾーンを
+        // 後衛MBが右へスライドして埋め、後衛OHは元のMB位置の左側までスライドする。
+        // 両者ともSと同時に動き出し、レシーブまでに移動を完了する
+        const slide =
+          !sFront && id === backMBId
+            ? CH.sBackCover.backMB
+            : !sFront && id === backOHId
+              ? CH.sBackCover.backOH
+              : null
+        if (slide) {
+          playerSeqs[id] = pkf([
+            { t: 0.0, x: rb.x, z: rb.z },
+            { t: P.setterMove, x: rb.x, z: rb.z },
+            { t: incoming, x: slide.x, z: slide.z },
+            { t: endTime, x: slide.x, z: slide.z },
+          ])
+        } else {
+          playerSeqs[id] = pkf([
+            { t: 0.0, x: rb.x, z: rb.z },
+            { t: endTime, x: rb.x, z: rb.z },
+          ])
+        }
+      }
+    }
+
+    return { duration: endTime, ball: ballSeq, players: playerSeqs }
+  }
+
+  // phase === 3: 攻撃（パターン: オープン左右 / セミ / 平行左右 / クイックA〜D）
   const A = C.attack
   const T = A.timing
   const B = A.ball
   const ap = A.players
-  const mbQuick = ap.mbQuickPos as { x: number; z: number }
+  const patKey = patterns.attack ?? 'open-left'
+  const pat = A.patterns[patKey]
+
   const setterJump = ap.setterJump as number
-  const spikerReady = ap.spikerReady as number
-  const spikerApproach = ap.spikerApproach as number
-  const spikerLandDelay = ap.spikerLandDelay as number
   const spikerApproachZOffset = ap.spikerApproachZOffset as number
-  const mbApproach = ap.mbApproach as number
-  const mbQuickStart = ap.mbQuickStart as number
-  const mbQuickLand = ap.mbQuickLand as number
-  const mbQuickJump = ap.mbQuickJump as number
-  const fakeReady = ap.fakeReady as number
-  const fakeApproach = ap.fakeApproach as number
-  const fakeJump = ap.fakeJump as number
+  const approachLead = ap.approachLead as number
+  const readyLead = ap.readyLead as number
+  const quickJumpLead = ap.quickJumpLead as number
 
   // 攻撃時もローテ番号ではなく「役割」で位置取り（OH=左 / MB=中央 / S・OP=右、前衛後衛はそのローテの前後）
   const frontOHId: PlayerId = isFront('OH1') ? 'OH1' : 'OH2'
@@ -476,77 +668,92 @@ export function buildSequence(rotKey: RotKey, phase: number, C: SequenceConstant
     [backRightId]: ab.backRight,
   } as Record<PlayerId, { x: number; z: number }>
 
-  const { spikeHit, ballLands, endTime } = T
-  const { ballRise, ballHold, ballToToss } = T
+  // 主打者の決定: 左系=前衛OH / 右系=OP（Sが前衛のローテは後衛OPのバックアタック） / 中央系=前衛MB
+  const isLeftPattern = patKey === 'open-left' || patKey === 'parallel-left'
+  const isRightPattern = patKey === 'open-right' || patKey === 'parallel-right'
+  const spikerId: PlayerId = isLeftPattern ? frontOHId : isRightPattern ? 'OP' : frontMBId
+  const spikerIsBackRow = isRightPattern && !isFront('OP')
 
-  // 左サイド(OH)へ上げる
-  const tossTargetX = A.tossTarget.x
-  const tossTargetZ = A.tossTarget.z
+  // トス目標（バックアタック時はアタックライン寄りへ深くする）
+  const tossTargetX = pat.tossTarget.x
+  const tossTargetZ = spikerIsBackRow ? A.backRowTossZ : pat.tossTarget.z
 
+  const { receive, incoming, ballHold, endTime } = T
+  const { ballToToss, spikeHit, ballLands } = pat
+
+  // 相手からのチャンスボールを後衛（中後のMB）がレシーブするところからシーケンス開始:
+  //  相手コート→山なりの返球→後衛MBがレシーブ→Sへパス→トス→スパイク→相手コートへ
+  // （中後のMBはどの攻撃パターンでも主打者にならないため、レシーブ役が被らない）
+  const receiverId = backMBId
+  const RP = A.receivePoint
   const ballSeq: BallKeyframe[] = [
-    { t: 0.0, x: SETTER_POS.x, y: B.riseY, z: SETTER_POS.z + B.riseZOffset, arc: B.riseArc },
-    { t: ballRise, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: 0 },
+    { t: 0.0, ...A.chanceOrigin, arc: 0 },
+    { t: receive, x: RP.x, y: B.receiveY, z: RP.z, arc: B.incomingArc },
+    { t: incoming, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: B.setterArc },
     { t: ballHold, x: SETTER_POS.x, y: B.setterY, z: SETTER_POS.z, arc: 0 },
-    { t: ballToToss, x: tossTargetX, y: B.tossY, z: tossTargetZ, arc: B.tossArc },
-    { t: spikeHit, x: tossTargetX, y: B.tossY, z: tossTargetZ, arc: 0 },
+    { t: ballToToss, x: tossTargetX, y: pat.tossY, z: tossTargetZ, arc: pat.tossArc },
+    { t: spikeHit, x: tossTargetX, y: pat.tossY, z: tossTargetZ, arc: 0 },
     { t: ballLands, x: tossTargetX * B.landXFactor, y: B.landY, z: B.landZ, arc: B.landArc },
     { t: endTime, x: tossTargetX * B.landXFactor, y: B.landY, z: B.landZ, arc: 0 },
   ]
+
+  // スパイカーの打点(ボール)と手を揃える（頂点=spikeHit、手=tossY、ネット上）
+  const HAND_OFFSET = 2.4 // 手を伸ばした打点のローカル高さ（足元から／頭より上）
+  // セミ・平行は「トスが上がってから助走を開始する」攻撃:
+  // Sがボールを上げる瞬間（ballHold=トス軌道の開始）と同時に走り出す。
+  // 平行の助走時間はセミと同じ長さに揃える（低く速いトスでも助走が窮屈にならないように）。
+  // クイックは「トスを待たずに飛ぶ」攻撃: Sがトスを上げる quickJumpLead 秒前に
+  // 助走を完了して即踏み切り、空中でトスを迎えて目の前に来た瞬間に打つ
+  //（ジャンプ頂点=spikeHit は従来どおり。踏切が早いぶん滞空は自然な長さになる）
+  const isParallel = patKey === 'parallel-left' || patKey === 'parallel-right'
+  const isQuick = patKey.startsWith('quick')
+  const tossSyncStart = patKey === 'semi-center' || isParallel
+  const semiApproachDone = Math.max(ballHold, A.patterns['semi-center'].spikeHit - approachLead)
+  const approachDone = isQuick
+    ? ballHold - quickJumpLead
+    : isParallel
+      ? semiApproachDone
+      : Math.max(ballHold, spikeHit - approachLead)
+  const spikerReady = tossSyncStart ? ballHold : Math.max(0.15, approachDone - readyLead)
+  const spikerJumpLand = 2 * spikeHit - approachDone // 頂点が spikeHit に来る着地時刻
+  const handAlignedJump = pat.tossY - HAND_OFFSET // 頂点で手がボールに一致
 
   const playerSeqs = {} as Record<PlayerId, PlayerKeyframe[]>
   for (const id of Object.keys(assignment) as PlayerId[]) {
     const rb = roleBase[id]
 
     if (id === 'S') {
-      // セッターはネット際でトス → 役割定位置へ戻る
+      // セッターは定位置でレシーブからのパスを受けてトス（接触の瞬間に小さくジャンプ）。トス後も動かない
       playerSeqs[id] = pkf([
         { t: 0.0, x: SETTER_POS.x, z: SETTER_POS.z },
-        { t: ballRise, x: SETTER_POS.x, z: SETTER_POS.z, jump: setterJump },
-        { t: spikeHit, x: SETTER_POS.x, z: SETTER_POS.z },
-        { t: ballLands, x: SETTER_POS.x, z: SETTER_POS.z },
+        { t: incoming, x: SETTER_POS.x, z: SETTER_POS.z },
+        { t: ballHold, x: SETTER_POS.x, z: SETTER_POS.z, jump: setterJump },
+        { t: endTime, x: SETTER_POS.x, z: SETTER_POS.z },
+      ])
+    } else if (id === receiverId) {
+      // レシーバー（中後のMB）: 返球の落下点に入り、オーバーハンドでSへ繋いだら定位置へ戻る
+      playerSeqs[id] = pkf([
+        { t: 0.0, x: rb.x, z: rb.z },
+        { t: ap.receiverMoveStart, x: rb.x, z: rb.z },
+        { t: receive, x: RP.x, z: RP.z },
+        { t: receive + 0.25, x: RP.x, z: RP.z, jump: ap.receiverJump },
+        { t: ballToToss, x: RP.x, z: RP.z },
         { t: endTime, x: rb.x, z: rb.z },
       ])
-    } else if (id === frontOHId) {
-      // 前衛OH＝左からスパイク。打点(ボール)とスパイカーの手を揃える（頂点=spikeHit、手=tossY、ネット上）
-      const HAND_OFFSET = 2.4
-      const spikerJumpLand = 2 * spikeHit - spikerApproach // 頂点が spikeHit に来る着地時刻
-      const handAlignedJump = B.tossY - HAND_OFFSET // 頂点で手がボールに一致
+    } else if (id === spikerId) {
+      // 主打者（後衛OPのバックアタックもここ: rb が後衛定位置になる）
       playerSeqs[id] = pkf([
         { t: 0.0, x: rb.x, z: rb.z },
         { t: spikerReady, x: rb.x, z: rb.z },
-        { t: spikerApproach, x: tossTargetX, z: tossTargetZ + spikerApproachZOffset },
+        { t: approachDone, x: tossTargetX, z: tossTargetZ + spikerApproachZOffset },
         { t: spikerJumpLand, x: tossTargetX, z: tossTargetZ - spikerApproachZOffset, jump: handAlignedJump },
-        { t: ballLands, x: tossTargetX, z: tossTargetZ },
-        { t: endTime, x: rb.x, z: rb.z },
-      ])
-    } else if (id === frontMBId) {
-      // 前衛MB＝中央でクイック。助走（前方移動）→ ほぼ垂直ジャンプ に分離（前飛びを防ぐ）
-      playerSeqs[id] = pkf([
-        { t: 0.0, x: rb.x, z: rb.z },
-        { t: fakeReady, x: rb.x, z: rb.z },
-        { t: mbApproach, x: mbQuick.x, z: mbQuick.z + spikerApproachZOffset },
-        { t: mbQuickStart, x: mbQuick.x, z: mbQuick.z, jump: mbQuickJump },
-        { t: mbQuickLand, x: mbQuick.x, z: mbQuick.z },
-        { t: ballLands, x: mbQuick.x, z: mbQuick.z },
-        { t: endTime, x: rb.x, z: rb.z },
-      ])
-    } else if (id === frontRightId) {
-      // 前衛の S/OP（=OP）＝右から攻撃助走（おとり）。Sが前衛のときは上の id==='S' で処理済み
-      const ra = A.rightAttack
-      playerSeqs[id] = pkf([
-        { t: 0.0, x: rb.x, z: rb.z },
-        { t: fakeReady, x: rb.x, z: rb.z },
-        { t: fakeApproach, x: ra.x, z: ra.z },
-        { t: spikeHit, x: ra.x, z: ra.z, jump: fakeJump },
-        { t: spikeHit + spikerLandDelay, x: ra.x, z: ra.z },
-        { t: ballLands, x: ra.x, z: ra.z },
+        { t: Math.max(ballLands, spikerJumpLand + 0.05), x: tossTargetX, z: tossTargetZ },
         { t: endTime, x: rb.x, z: rb.z },
       ])
     } else {
-      // 後衛（OH/MB/OP）は役割ベースの定位置でカバー
+      // 本命スパイカー以外は動かさない（役割ベースの定位置で待機）
       playerSeqs[id] = pkf([
         { t: 0.0, x: rb.x, z: rb.z },
-        { t: ballLands, x: rb.x, z: rb.z },
         { t: endTime, x: rb.x, z: rb.z },
       ])
     }

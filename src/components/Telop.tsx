@@ -5,16 +5,33 @@ import { useDescriptionsStore } from '../store/descriptionsStore'
 import { PLAYERS } from '../data/rotations'
 import { getOverallDescription } from '../data/descriptions'
 import { getPlayerDescription } from '../data/playerDescriptions'
-import type { RotationKey, PhaseKey, AttackTempoKey } from '../data/descriptions'
+import type { RotationKey, PhaseKey } from '../data/descriptions'
 
 export default function Telop() {
-  const { phase, rotation, attackTempo, selectedPlayer, setSelectedPlayer } = useSceneStore()
+  const {
+    phase,
+    rotation,
+    defensePattern,
+    chancePattern,
+    attackPattern,
+    selectedPlayer,
+    setSelectedPlayer,
+  } = useSceneStore()
   const { overall, players } = useDescriptionsStore()
+
+  // 現在のフェーズで有効なパターンキー（テロップ切替アニメーションに使用）
+  const activePattern =
+    phase === 'defense' ? defensePattern : phase === 'chance' ? chancePattern : attackPattern
 
   // 全体解説（ストアのデータを使用 → DevPanelでのリアルタイム編集が反映）
   const overallDesc = useMemo(
-    () => getOverallDescription(overall, phase as PhaseKey, rotation as RotationKey, attackTempo as AttackTempoKey),
-    [overall, phase, rotation, attackTempo],
+    () =>
+      getOverallDescription(overall, phase as PhaseKey, rotation as RotationKey, {
+        defense: defensePattern,
+        chance: chancePattern,
+        attack: attackPattern,
+      }),
+    [overall, phase, rotation, defensePattern, chancePattern, attackPattern],
   )
 
   // 個人別解説（ストアのデータを使用）
@@ -32,7 +49,7 @@ export default function Telop() {
   // アニメーション用キー
   const animKey = selectedPlayer
     ? `player-${selectedPlayer}-${phase}-${rotation}`
-    : `overall-${phase}-${rotation}-${attackTempo}`
+    : `overall-${phase}-${rotation}-${activePattern}`
 
   // 展開状態（解説が切り替わるたびに畳む）
   const [expanded, setExpanded] = useState(false)

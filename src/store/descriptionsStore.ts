@@ -10,6 +10,9 @@ import type { DescriptionsData, RotationKey, PhaseKey } from '../data/descriptio
 import type { PlayerDescsData } from '../data/playerDescriptions'
 import type { PlayerId } from '../data/rotations'
 
+/** パターン別解説の種類（被スパイク/チャンス/攻撃） */
+export type PatternKind = 'defensePatterns' | 'chancePatterns' | 'attackPatterns'
+
 interface DescriptionsState {
   overall: DescriptionsData
   players: PlayerDescsData
@@ -19,8 +22,8 @@ interface DescriptionsState {
   setOverallText: (rotation: RotationKey, phase: PhaseKey, text: string) => void
   /** 全体解説のサーバー/前衛/後衛フィールドを更新 */
   setOverallMeta: (rotation: RotationKey, field: 'server' | 'frontRow' | 'backRow', text: string) => void
-  /** テンポ解説テキストを更新 */
-  setTempoText: (tempo: '1st' | '2nd' | '3rd', field: 'badge' | 'title' | 'desc', text: string) => void
+  /** パターン別解説テキストを更新 */
+  setPatternText: (kind: PatternKind, key: string, field: 'badge' | 'title' | 'desc', text: string) => void
   /** 個人別解説を更新 */
   setPlayerText: (rotation: RotationKey, phase: PhaseKey, playerId: PlayerId, field: 'position' | 'action', text: string) => void
   /** リセット */
@@ -57,14 +60,14 @@ export const useDescriptionsStore = create<DescriptionsState>((set) => ({
       },
     })),
 
-  setTempoText: (tempo, field, text) =>
+  setPatternText: (kind, key, field, text) =>
     set((s) => ({
       isDirty: true,
       overall: {
         ...s.overall,
-        tempos: {
-          ...s.overall.tempos,
-          [tempo]: { ...s.overall.tempos[tempo], [field]: text },
+        [kind]: {
+          ...s.overall[kind],
+          [key]: { ...(s.overall[kind] as Record<string, { badge: string; title: string; desc: string }>)[key], [field]: text },
         },
       },
     })),

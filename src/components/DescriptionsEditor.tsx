@@ -11,15 +11,27 @@ import {
 } from '../store/descriptionsStore'
 import type { RotationKey, PhaseKey } from '../data/descriptions'
 import type { PlayerId } from '../data/rotations'
+import { DEFENSE_PATTERNS, CHANCE_PATTERNS, ATTACK_PATTERNS } from '../data/patterns'
+import type { PatternKind } from '../store/descriptionsStore'
 
 const ROTATIONS: RotationKey[] = ['S1', 'S6', 'S5', 'S4', 'S3', 'S2']
 const PHASES: { key: PhaseKey; label: string }[] = [
   { key: 'reception', label: '① 相手サーブ' },
   { key: 'serve',     label: '② 自陣サーブ' },
   { key: 'defense',   label: '③ 被スパイク' },
-  { key: 'attack',    label: '④ 攻撃' },
+  { key: 'chance',    label: '④ チャンス' },
+  { key: 'attack',    label: '⑤ 攻撃' },
 ]
 const PLAYERS: PlayerId[] = ['S', 'OP', 'OH1', 'OH2', 'MB1', 'MB2']
+
+// フェーズ → パターン別解説（全ローテーション共通）の対応
+const PATTERN_EDITORS: Partial<
+  Record<PhaseKey, { kind: PatternKind; label: string; items: readonly { key: string; label: string }[] }>
+> = {
+  defense: { kind: 'defensePatterns', label: '被スパイクパターン解説（全ローテーション共通）', items: DEFENSE_PATTERNS },
+  chance:  { kind: 'chancePatterns',  label: 'チャンスボールパターン解説（全ローテーション共通）', items: CHANCE_PATTERNS },
+  attack:  { kind: 'attackPatterns',  label: '攻撃パターン解説（全ローテーション共通）', items: ATTACK_PATTERNS },
+}
 
 // ────────────────────────────────────────────
 // 全体解説エディタ
@@ -27,7 +39,7 @@ const PLAYERS: PlayerId[] = ['S', 'OP', 'OH1', 'OH2', 'MB1', 'MB2']
 function OverallEditor() {
   const [rotation, setRotation] = useState<RotationKey>('S1')
   const [phase, setPhase] = useState<PhaseKey>('reception')
-  const { overall, setOverallText, setOverallMeta, setTempoText, resetOverall } = useDescriptionsStore()
+  const { overall, setOverallText, setOverallMeta, setPatternText, resetOverall } = useDescriptionsStore()
 
   const rotInfo = overall.rotations[rotation]
   const phaseText = rotInfo[phase]
@@ -85,21 +97,26 @@ function OverallEditor() {
         />
       </div>
 
-      {/* 攻撃テンポ解説 */}
-      {phase === 'attack' && (
+      {/* パターン別解説（被スパイク/チャンス/攻撃） */}
+      {PATTERN_EDITORS[phase] && (
         <div className="border-t border-[#1e2840] pt-4 space-y-3">
-          <p className="font-mono text-[14px] text-[#6b7280]">攻撃テンポ解説（全ローテーション共通）</p>
-          {(['1st', '2nd', '3rd'] as const).map((tempo) => (
-            <div key={tempo} className="space-y-1.5">
-              <p className="font-mono text-[14px] text-[#ff5436]">{tempo} テンポ</p>
-              <textarea
-                value={overall.tempos[tempo].desc}
-                onChange={(e) => setTempoText(tempo, 'desc', e.target.value)}
-                rows={3}
-                className="w-full font-mono text-[15px] bg-[#0d1424] border border-[#2d3340] text-[#c9cdd4] px-3 py-2.5 focus:border-[#ff5436] focus:outline-none resize-y leading-relaxed"
-              />
-            </div>
-          ))}
+          <p className="font-mono text-[14px] text-[#6b7280]">{PATTERN_EDITORS[phase]!.label}</p>
+          {PATTERN_EDITORS[phase]!.items.map((item) => {
+            const kind = PATTERN_EDITORS[phase]!.kind
+            const info = (overall[kind] as Record<string, { badge: string; title: string; desc: string }>)[item.key]
+            if (!info) return null
+            return (
+              <div key={item.key} className="space-y-1.5">
+                <p className="font-mono text-[14px] text-[#ff5436]">{item.label}</p>
+                <textarea
+                  value={info.desc}
+                  onChange={(e) => setPatternText(kind, item.key, 'desc', e.target.value)}
+                  rows={3}
+                  className="w-full font-mono text-[15px] bg-[#0d1424] border border-[#2d3340] text-[#c9cdd4] px-3 py-2.5 focus:border-[#ff5436] focus:outline-none resize-y leading-relaxed"
+                />
+              </div>
+            )
+          })}
         </div>
       )}
 

@@ -1,24 +1,52 @@
 import { motion } from 'motion/react'
 import { useSceneStore } from '../store/sceneStore'
-import type { AttackTempo } from '../store/sceneStore'
+import { DEFENSE_PATTERNS, CHANCE_PATTERNS, ATTACK_PATTERNS } from '../data/patterns'
 
 const PHASES = [
   { key: 'reception', label: '① 相手サーブ', shortLabel: '① 受' },
   { key: 'serve', label: '② 自陣サーブ', shortLabel: '② 出' },
   { key: 'defense', label: '③ 被スパイク', shortLabel: '③ 守' },
-  { key: 'attack', label: '④ 攻撃', shortLabel: '④ 攻' },
+  { key: 'chance', label: '④ チャンス', shortLabel: '④ 拾' },
+  { key: 'attack', label: '⑤ 攻撃', shortLabel: '⑤ 攻' },
 ] as const
 
 const ROTATIONS = ['S1', 'S6', 'S5', 'S4', 'S3', 'S2'] as const
 
-const TEMPOS: { key: AttackTempo; label: string; shortLabel: string }[] = [
-  { key: '1st', label: '1st（クイック）', shortLabel: '1st' },
-  { key: '2nd', label: '2nd（セミ）', shortLabel: '2nd' },
-  { key: '3rd', label: '3rd（高め）', shortLabel: '3rd' },
-]
-
 export default function PhaseTabs() {
-  const { phase, rotation, attackTempo, setPhase, setRotation, setAttackTempo } = useSceneStore()
+  const {
+    phase,
+    rotation,
+    defensePattern,
+    chancePattern,
+    attackPattern,
+    setPhase,
+    setRotation,
+    setDefensePattern,
+    setChancePattern,
+    setAttackPattern,
+  } = useSceneStore()
+
+  // 現在のフェーズに応じたパターン選択肢（ラリー局面のみ）
+  const patternRow =
+    phase === 'defense'
+      ? DEFENSE_PATTERNS.map((p) => ({
+          ...p,
+          active: p.key === defensePattern,
+          onClick: () => setDefensePattern(p.key),
+        }))
+      : phase === 'chance'
+        ? CHANCE_PATTERNS.map((p) => ({
+            ...p,
+            active: p.key === chancePattern,
+            onClick: () => setChancePattern(p.key),
+          }))
+        : phase === 'attack'
+          ? ATTACK_PATTERNS.map((p) => ({
+              ...p,
+              active: p.key === attackPattern,
+              onClick: () => setAttackPattern(p.key),
+            }))
+          : null
 
   return (
     <>
@@ -81,28 +109,28 @@ export default function PhaseTabs() {
         ))}
       </div>
 
-      {/* 攻撃テンポ選択（attackフェーズのみ） */}
+      {/* パターン選択（ラリー局面のみ: 被スパイク6 / チャンス6 / 攻撃9） */}
       <motion.div
-        className="fixed top-[192px] sm:top-[228px] left-1/2 -translate-x-1/2 z-10 flex gap-1 sm:gap-1.5 bg-[#0a0e1a]/85 backdrop-blur-md p-1.5"
+        className="fixed top-[192px] sm:top-[228px] left-1/2 -translate-x-1/2 z-10 flex flex-wrap justify-center max-w-[96vw] gap-1 sm:gap-1.5 bg-[#0a0e1a]/85 backdrop-blur-md p-1.5"
         animate={{
-          opacity: phase === 'attack' ? 1 : 0,
-          pointerEvents: phase === 'attack' ? 'auto' : 'none',
+          opacity: patternRow ? 1 : 0,
+          pointerEvents: patternRow ? 'auto' : 'none',
         }}
         transition={{ duration: 0.2 }}
       >
-        {TEMPOS.map((t) => (
+        {patternRow?.map((p) => (
           <button
-            key={t.key}
-            onClick={() => setAttackTempo(t.key)}
-            className={`px-3 py-1.5 sm:px-[18px] sm:py-[9px] font-mono text-[16.5px] sm:text-[18px] transition-all ${
-              attackTempo === t.key
+            key={p.key}
+            onClick={p.onClick}
+            className={`px-2.5 py-1.5 sm:px-[14px] sm:py-[9px] font-mono text-[15px] sm:text-[16.5px] transition-all ${
+              p.active
                 ? 'bg-[#2d3340] text-[#fbbf24] font-bold'
                 : 'text-[#6b7280] hover:text-[#c9cdd4]'
             }`}
           >
             {/* モバイル: 短縮 / デスクトップ: フル */}
-            <span className="sm:hidden">{t.shortLabel}</span>
-            <span className="hidden sm:inline">{t.label}</span>
+            <span className="sm:hidden">{p.shortLabel}</span>
+            <span className="hidden sm:inline">{p.label}</span>
           </button>
         ))}
       </motion.div>
